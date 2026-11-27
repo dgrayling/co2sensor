@@ -1,0 +1,11 @@
+# CO2 sensor history. Installed by pi/deploy.sh in the co2sensor project. Read-only page, no login.
+:8445 {
+	tls /etc/caddy/certs/pi.crt /etc/caddy/certs/pi.key
+	encode zstd gzip
+	header {
+		X-Content-Type-Options nosniff
+		X-Frame-Options DENY
+		Referrer-Policy no-referrer
+	}
+	reverse_proxy 127.0.0.1:7780
+}

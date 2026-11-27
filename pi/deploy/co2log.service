@@ -1,0 +1,26 @@
+[Unit]
+Description=CO2 sensor history (co2log)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=co2log
+Group=co2log
+UMask=0077
+# CO2_HOST and CO2_KEY (the sensor's api_encryption_key)
+EnvironmentFile=/etc/co2log/co2log.env
+ExecStart=/opt/co2log/venv/bin/python /opt/co2log/co2log.py --host 127.0.0.1 --port 7780 --db /var/lib/co2log/co2.db
+Restart=on-failure
+RestartSec=10
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+ReadWritePaths=/var/lib/co2log
+
+[Install]
+WantedBy=multi-user.target

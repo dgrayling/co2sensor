@@ -1,0 +1,415 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CO2 history</title>
+<style>
+  .viz-root {
+    color-scheme: light;
+    --surface-0: #f6f6f4;
+    --surface-1: #ffffff;
+    --border: #e4e4e0;
+    --grid: #ececea;
+    --text-primary: #191919;
+    --text-secondary: #666666;
+    --series-1: #257de0;
+    --band-alpha: .10;
+    --good: #0aac23; --warning: #fbb315; --serious: #f18a59; --critical: #dc3c3d;
+    --good-text: #006c10; --warning-text: #8a5a00; --serious-text: #a2441a; --critical-text: #b42324;
+  }
+  @media (prefers-color-scheme: dark) {
+    .viz-root {
+      color-scheme: dark;
+      --surface-0: #111111;
+      --surface-1: #191919;
+      --border: #2c2c2c;
+      --grid: #262626;
+      --text-primary: #efefef;
+      --text-secondary: #9c9c9c;
+      --series-1: #338ced;
+      --band-alpha: .13;
+      --good-text: #0aac23; --warning-text: #fbb315; --serious-text: #f18a59; --critical-text: #eb6263;
+    }
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; }
+  body { font: 14px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  .viz-root { background: var(--surface-0); color: var(--text-primary); min-height: 100vh;
+    padding: 20px clamp(16px, 3vw, 40px) 40px; }
+
+  header { display: flex; align-items: baseline; gap: 16px; flex-wrap: wrap; margin-bottom: 16px; }
+  h1 { font-size: 20px; margin: 0; font-weight: 650; }
+  .conn { font-size: 13px; color: var(--text-secondary); display: inline-flex; align-items: center; gap: 6px; }
+  .conn i { width: 8px; height: 8px; border-radius: 50%; background: var(--text-secondary); display: inline-block; }
+  .conn.on i { background: var(--good); }
+  .conn.off i { background: var(--critical); }
+
+  .tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 12px; margin-bottom: 16px; }
+  .tile { background: var(--surface-1); border: 1px solid var(--border); border-radius: 10px; padding: 14px 16px; }
+  .tile .label { font-size: 12px; color: var(--text-secondary); text-transform: uppercase; letter-spacing: .04em; }
+  .tile .value { font-size: 32px; font-weight: 650; font-variant-numeric: tabular-nums; margin-top: 2px; }
+  .tile .value small { font-size: 14px; font-weight: 500; color: var(--text-secondary); margin-left: 4px; }
+  .tile .sub { font-size: 13px; color: var(--text-secondary); margin-top: 2px; }
+  .status { font-weight: 600; display: inline-flex; gap: 6px; align-items: center; }
+  .status .ico { display: inline-grid; place-items: center; width: 18px; height: 18px; border-radius: 50%;
+    color: #fff; font-size: 11px; font-weight: 800; }
+
+  .controls { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-bottom: 12px; }
+  .seg { display: inline-flex; border: 1px solid var(--border); border-radius: 8px; overflow: hidden; background: var(--surface-1); }
+  .seg button { border: 0; background: none; color: var(--text-primary); padding: 6px 14px; font: inherit; cursor: pointer; }
+  .seg button + button { border-left: 1px solid var(--border); }
+  .seg button[aria-pressed="true"] { background: var(--text-primary); color: var(--surface-1); }
+  .controls .spacer { flex: 1; }
+  .controls a, .controls .link { color: var(--text-secondary); font-size: 13px; text-decoration: none;
+    border: 1px solid var(--border); border-radius: 8px; padding: 6px 12px; background: var(--surface-1); cursor: pointer; font-family: inherit; }
+
+  .grid { display: grid; grid-template-columns: 3fr 1fr; gap: 12px; }
+  @media (max-width: 1000px) { .grid { grid-template-columns: 1fr; } }
+  .card { background: var(--surface-1); border: 1px solid var(--border); border-radius: 10px; padding: 14px 16px 8px; min-width: 0; }
+  .card h2 { font-size: 14px; font-weight: 600; margin: 0 0 2px; }
+  .card .desc { font-size: 12px; color: var(--text-secondary); margin: 0 0 6px; }
+  .chart { position: relative; }
+  .chart svg { display: block; width: 100%; overflow: visible; }
+  .chart text { fill: var(--text-secondary); font-size: 11px; font-variant-numeric: tabular-nums; }
+  .chart .gridline { stroke: var(--grid); stroke-width: 1; }
+  .chart .xhair { stroke: var(--text-secondary); stroke-width: 1; stroke-dasharray: 3 3; }
+  .chart .empty { fill: var(--text-secondary); font-size: 13px; }
+  .tip { position: absolute; pointer-events: none; background: var(--surface-1); border: 1px solid var(--border);
+    border-radius: 8px; padding: 8px 10px; box-shadow: 0 4px 16px #0002; font-size: 12px; white-space: nowrap;
+    display: none; z-index: 2; }
+  .tip .t { color: var(--text-secondary); margin-bottom: 2px; }
+  .tip .v { font-size: 16px; font-weight: 650; font-variant-numeric: tabular-nums; }
+  .tip .r { color: var(--text-secondary); font-variant-numeric: tabular-nums; }
+
+  .bands { display: grid; gap: 8px; margin-top: 4px; }
+  .band { display: grid; grid-template-columns: auto 1fr auto; gap: 10px; align-items: center; }
+  .band .bar { height: 8px; border-radius: 4px; background: var(--grid); overflow: hidden; }
+  .band .bar span { display: block; height: 100%; border-radius: 4px; }
+  .band .pct { font-variant-numeric: tabular-nums; font-weight: 600; min-width: 3.5em; text-align: right; }
+  .band .rng { font-size: 12px; color: var(--text-secondary); }
+
+  details { margin-top: 12px; }
+  summary { cursor: pointer; color: var(--text-secondary); }
+  table { border-collapse: collapse; width: 100%; margin-top: 8px; font-variant-numeric: tabular-nums;
+    background: var(--surface-1); border: 1px solid var(--border); border-radius: 10px; overflow: hidden; }
+  th, td { text-align: right; padding: 6px 12px; border-bottom: 1px solid var(--grid); }
+  th:first-child, td:first-child { text-align: left; }
+  th { font-weight: 600; color: var(--text-secondary); font-size: 12px; }
+  .tablewrap { max-height: 420px; overflow: auto; }
+</style>
+</head>
+<body>
+<div class="viz-root">
+  <header>
+    <h1>CO2 history</h1>
+    <span class="conn" id="conn"><i></i><span>Checking sensor…</span></span>
+  </header>
+
+  <section class="tiles">
+    <div class="tile"><div class="label">CO2 now</div>
+      <div class="value" id="nowCo2">–</div><div class="sub" id="nowStatus"></div></div>
+    <div class="tile"><div class="label">Sensor temperature</div>
+      <div class="value" id="nowTemp">–</div><div class="sub">MH-Z19 internal, rough guide only</div></div>
+    <div class="tile"><div class="label" id="avgLabel">Average</div>
+      <div class="value" id="avg">–</div><div class="sub" id="minmax"></div></div>
+    <div class="tile"><div class="label">Recording since</div>
+      <div class="value" id="since" style="font-size:22px;padding-top:8px">–</div><div class="sub" id="sinceSub"></div></div>
+  </section>
+
+  <div class="controls">
+    <div class="seg" id="ranges" role="group" aria-label="Time range">
+      <button data-r="6h">6 h</button><button data-r="24h">24 h</button><button data-r="7d">7 days</button>
+      <button data-r="30d">30 days</button><button data-r="1y">1 year</button><button data-r="all">All</button>
+    </div>
+    <span class="spacer"></span>
+    <a id="csv" href="api/export.csv?range=all">Download CSV</a>
+  </div>
+
+  <div class="grid">
+    <div class="card">
+      <h2>CO2 (ppm)</h2>
+      <p class="desc" id="co2Desc">Line is the average per interval; shaded band is the lowest–highest reading in it.</p>
+      <div class="chart" id="co2Chart"></div>
+    </div>
+    <div class="card">
+      <h2>Time in each band</h2>
+      <p class="desc" id="bandDesc">Share of the selected range.</p>
+      <div class="bands" id="bands"></div>
+    </div>
+    <div class="card" style="grid-column: 1 / -1">
+      <h2>Sensor temperature (°C)</h2>
+      <div class="chart" id="tempChart"></div>
+    </div>
+  </div>
+
+  <details id="tableBox">
+    <summary>Show data as a table</summary>
+    <div class="tablewrap"><table><thead><tr>
+      <th>Time</th><th>CO2 avg</th><th>CO2 min</th><th>CO2 max</th><th>Air quality</th><th>Temp °C</th>
+    </tr></thead><tbody id="tbody"></tbody></table></div>
+  </details>
+</div>
+
+<script>
+// Air-quality bands: keep in step with substitutions in co2sensor.yaml.
+const BANDS = [
+  { max: 800,      label: "Good", icon: "✓", color: "--good",     text: "--good-text" },
+  { max: 1200,     label: "OK",   icon: "!", color: "--warning",  text: "--warning-text" },
+  { max: 2000,     label: "Poor", icon: "▲", color: "--serious",  text: "--serious-text" },
+  { max: Infinity, label: "Bad",  icon: "✕", color: "--critical", text: "--critical-text" },
+];
+const bandOf = (ppm) => BANDS.find((b) => ppm < b.max);
+const css = (v) => getComputedStyle(document.querySelector(".viz-root")).getPropertyValue(v).trim();
+const $ = (id) => document.getElementById(id);
+const SVGNS = "http://www.w3.org/2000/svg";
+
+const RANGE_NAMES = ["6h", "24h", "7d", "30d", "1y", "all"];
+let range = [new URLSearchParams(location.search).get("r"), localStorage.getItem("co2range")]
+  .find((r) => RANGE_NAMES.includes(r)) || "24h";
+let data = null;
+
+function el(tag, attrs = {}, parent) {
+  const e = document.createElementNS(SVGNS, tag);
+  for (const k in attrs) e.setAttribute(k, attrs[k]);
+  if (parent) parent.appendChild(e);
+  return e;
+}
+
+function statusNode(ppm) {
+  const b = bandOf(ppm), s = document.createElement("span");
+  s.className = "status"; s.style.color = css(b.text);
+  const i = document.createElement("span");
+  i.className = "ico"; i.style.background = css(b.color); i.textContent = b.icon;
+  s.append(i, document.createTextNode(b.label));
+  return s;
+}
+
+const fmtTime = (t, span) => {
+  const d = new Date(t * 1000);
+  if (span <= 2 * 86400) return d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  if (span <= 60 * 86400) return d.toLocaleDateString([], { weekday: span <= 8 * 86400 ? "short" : undefined, day: "numeric", month: "short" });
+  return d.toLocaleDateString([], { month: "short", year: "2-digit" });
+};
+const fmtFull = (t) => new Date(t * 1000).toLocaleString([], { weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
+
+// Nice tick step for a numeric axis
+function niceTicks(lo, hi, count) {
+  const raw = (hi - lo) / count, mag = 10 ** Math.floor(Math.log10(raw));
+  const step = [1, 2, 2.5, 5, 10].map((m) => m * mag).find((s) => s >= raw);
+  const out = [];
+  for (let v = Math.ceil(lo / step) * step; v <= hi + 1e-9; v += step) out.push(+v.toFixed(6));
+  return out;
+}
+
+// Time ticks aligned to local hours / days / months
+function timeTicks(from, to, width) {
+  const span = to - from, want = Math.max(2, Math.floor(width / 110));
+  const H = 3600, D = 86400;
+  const steps = [H, 2*H, 3*H, 6*H, 12*H, D, 2*D, 7*D, 14*D, 30*D, 91*D];
+  const step = steps.find((s) => span / s <= want) || 182 * D;
+  const ticks = [];
+  const d = new Date(from * 1000);
+  if (step < D) { d.setMinutes(0, 0, 0); d.setHours(Math.ceil(d.getHours() / (step / H)) * (step / H)); }
+  else if (step < 30 * D) { d.setHours(0, 0, 0, 0); d.setDate(d.getDate() + 1); }
+  else { d.setHours(0, 0, 0, 0); d.setDate(1); d.setMonth(d.getMonth() + 1); }
+  while (d.getTime() / 1000 <= to && ticks.length < 50) {
+    const t = d.getTime() / 1000;
+    if (t >= from) ticks.push(t);
+    if (step < D) d.setHours(d.getHours() + step / H);
+    else if (step < 30 * D) d.setDate(d.getDate() + step / D);
+    else d.setMonth(d.getMonth() + Math.round(step / (30 * D)));
+  }
+  return ticks;
+}
+
+function drawChart(box, pts, opt) {
+  box.replaceChildren();
+  const W = box.clientWidth, H = opt.height, m = { l: 44, r: opt.bands ? 46 : 12, t: 8, b: 24 };
+  const iw = W - m.l - m.r, ih = H - m.t - m.b;
+  const svg = el("svg", { viewBox: `0 0 ${W} ${H}`, height: H, role: "img", "aria-label": opt.aria }, box);
+  const tip = document.createElement("div"); tip.className = "tip"; box.appendChild(tip);
+
+  const from = data.from, to = data.to;
+  if (!pts.length) {
+    el("text", { x: W / 2, y: H / 2, "text-anchor": "middle", class: "empty" }, svg).textContent =
+      "No readings in this range yet";
+    return;
+  }
+  const lo = Math.min(...pts.map((p) => p.min)), hi = Math.max(...pts.map((p) => p.max));
+  const [y0, y1] = opt.domain(lo, hi);
+  const x = (t) => m.l + ((t - from) / (to - from)) * iw;
+  const y = (v) => m.t + ih - ((v - y0) / (y1 - y0)) * ih;
+  const half = data.bucket / 2;
+
+  // Air-quality bands behind the data (status colours, faint), labelled on the right
+  if (opt.bands) {
+    let prev = y0;
+    for (const b of BANDS) {
+      const top = Math.min(b.max, y1);
+      if (top > prev) {
+        el("rect", { x: m.l, y: y(top), width: iw, height: y(prev) - y(top), fill: css(b.color),
+          "fill-opacity": css("--band-alpha") }, svg);
+        if (y(prev) - y(top) > 14)
+          el("text", { x: W - m.r + 6, y: (y(prev) + y(top)) / 2 + 4 }, svg).textContent = b.label;
+      }
+      prev = Math.max(prev, b.max);
+      if (prev >= y1) break;
+    }
+  }
+  for (const v of niceTicks(y0, y1, Math.max(3, Math.floor(ih / 45)))) {
+    el("line", { x1: m.l, x2: m.l + iw, y1: y(v), y2: y(v), class: "gridline" }, svg);
+    el("text", { x: m.l - 8, y: y(v) + 4, "text-anchor": "end" }, svg).textContent = opt.fmt(v);
+  }
+  for (const t of timeTicks(from, to, iw)) {
+    el("text", { x: x(t), y: H - 6, "text-anchor": "middle" }, svg).textContent = fmtTime(t, to - from);
+  }
+
+  // Split into runs wherever readings stopped (sensor or Pi offline) so gaps show as gaps
+  const runs = [[]];
+  pts.forEach((p, i) => {
+    if (i && p.t - pts[i - 1].t > data.bucket * 2.5) runs.push([]);
+    runs[runs.length - 1].push(p);
+  });
+  const color = css("--series-1");
+  for (const run of runs) {
+    const pt = (p, v) => `${x(p.t + half).toFixed(1)},${y(v).toFixed(1)}`;
+    if (opt.envelope && run.length > 1) {
+      const d = "M" + run.map((p) => pt(p, p.max)).join("L") + "L" + run.slice().reverse().map((p) => pt(p, p.min)).join("L") + "Z";
+      el("path", { d, fill: color, "fill-opacity": .16 }, svg);
+    }
+    if (run.length === 1) el("circle", { cx: x(run[0].t + half), cy: y(run[0].avg), r: 2.5, fill: color }, svg);
+    else el("path", { d: "M" + run.map((p) => pt(p, p.avg)).join("L"), fill: "none", stroke: color,
+      "stroke-width": 2, "stroke-linejoin": "round", "stroke-linecap": "round" }, svg);
+  }
+
+  // Crosshair + tooltip
+  const xh = el("line", { y1: m.t, y2: m.t + ih, class: "xhair", visibility: "hidden" }, svg);
+  const dot = el("circle", { r: 4.5, fill: color, stroke: css("--surface-1"), "stroke-width": 2, visibility: "hidden" }, svg);
+  const hit = el("rect", { x: m.l, y: 0, width: iw, height: H, fill: "transparent" }, svg);
+  hit.addEventListener("pointermove", (ev) => {
+    const r = svg.getBoundingClientRect(), px = (ev.clientX - r.left) * (W / r.width);
+    const t = from + ((px - m.l) / iw) * (to - from) - half;
+    let a = 0, b = pts.length - 1;
+    while (b - a > 1) { const mid = (a + b) >> 1; (pts[mid].t < t ? a = mid : b = mid); }
+    const p = Math.abs(pts[a].t - t) < Math.abs(pts[b].t - t) ? pts[a] : pts[b];
+    const cx = x(p.t + half), cy = y(p.avg);
+    xh.setAttribute("x1", cx); xh.setAttribute("x2", cx); xh.setAttribute("visibility", "visible");
+    dot.setAttribute("cx", cx); dot.setAttribute("cy", cy); dot.setAttribute("visibility", "visible");
+    tip.replaceChildren();
+    const add = (cls, txt) => { const d = document.createElement("div"); d.className = cls; d.textContent = txt; tip.appendChild(d); return d; };
+    add("t", fmtFull(p.t) + (data.bucket > 60 ? ` (+${Math.round(data.bucket / 60)} min)` : ""));
+    add("v", opt.fmt(p.avg) + " " + opt.unit + (p.n > 1 ? " avg" : ""));
+    if (p.n > 1) add("r", `range ${opt.fmt(p.min)}–${opt.fmt(p.max)} · ${p.n} readings`);
+    if (opt.bands) tip.appendChild(statusNode(p.avg));
+    tip.style.display = "block";
+    const sx = r.width / W, tw = tip.offsetWidth;
+    let left = cx * sx + 14; if (left + tw > r.width) left = cx * sx - tw - 14;
+    tip.style.left = left + "px"; tip.style.top = Math.max(0, cy * sx - 40) + "px";
+  });
+  hit.addEventListener("pointerleave", () => {
+    tip.style.display = "none"; xh.setAttribute("visibility", "hidden"); dot.setAttribute("visibility", "hidden");
+  });
+}
+
+function render() {
+  if (!data) return;
+  const co2 = data.co2, temp = data.temperature;
+  drawChart($("co2Chart"), co2, {
+    height: 340, unit: "ppm", bands: true, envelope: true, fmt: (v) => Math.round(v).toString(),
+    aria: "CO2 over time", domain: (lo, hi) => [Math.min(400, Math.floor(lo / 100) * 100), Math.max(1000, Math.ceil(hi * 1.05 / 100) * 100)],
+  });
+  drawChart($("tempChart"), temp, {
+    height: 170, unit: "°C", envelope: false, fmt: (v) => (Math.round(v * 10) / 10).toString(),
+    aria: "Sensor temperature over time", domain: (lo, hi) => [Math.floor(lo - 1), Math.ceil(hi + 1)],
+  });
+
+  // Summary over the range, weighted by number of readings
+  const n = co2.reduce((s, p) => s + p.n, 0);
+  const label = { "6h": "6 hours", "24h": "24 hours", "7d": "7 days", "30d": "30 days", "1y": "year", all: "all time" }[range];
+  $("avgLabel").textContent = `Average, last ${label}`.replace("last all time", "all time");
+  if (n) {
+    const avg = co2.reduce((s, p) => s + p.avg * p.n, 0) / n;
+    $("avg").replaceChildren(document.createTextNode(Math.round(avg)), Object.assign(document.createElement("small"), { textContent: "ppm" }));
+    $("minmax").textContent = `low ${Math.round(Math.min(...co2.map((p) => p.min)))} · high ${Math.round(Math.max(...co2.map((p) => p.max)))}`;
+  } else { $("avg").textContent = "–"; $("minmax").textContent = "no readings in range"; }
+
+  // Time in each band (by interval average, weighted by readings)
+  const box = $("bands"); box.replaceChildren();
+  let lower = 0;
+  for (const b of BANDS) {
+    const c = co2.filter((p) => bandOf(p.avg) === b).reduce((s, p) => s + p.n, 0);
+    const pct = n ? (100 * c) / n : 0;
+    const row = document.createElement("div"); row.className = "band";
+    row.appendChild(statusNode(lower + 1));
+    const bar = document.createElement("div"); bar.className = "bar";
+    const fill = document.createElement("span"); fill.style.width = pct + "%"; fill.style.background = css(b.color);
+    bar.appendChild(fill); row.appendChild(bar);
+    const p = document.createElement("div"); p.className = "pct"; p.textContent = n ? pct.toFixed(0) + "%" : "–";
+    row.appendChild(p);
+    const r = document.createElement("div"); r.className = "rng"; r.style.gridColumn = "1 / -1";
+    r.textContent = b.max === Infinity ? `${lower}+ ppm` : `${lower}–${b.max} ppm`;
+    row.appendChild(r);
+    box.appendChild(row);
+    lower = b.max;
+  }
+
+  // Table (newest first)
+  const tmap = new Map(temp.map((p) => [p.t, p.avg]));
+  const tb = $("tbody"); tb.replaceChildren();
+  for (const p of co2.slice().reverse()) {
+    const tr = document.createElement("tr");
+    const cells = [fmtFull(p.t), Math.round(p.avg), Math.round(p.min), Math.round(p.max), null, tmap.get(p.t) ?? "–"];
+    cells.forEach((c, i) => {
+      const td = document.createElement("td");
+      if (i === 4) td.appendChild(statusNode(p.avg)); else td.textContent = c;
+      tr.appendChild(td);
+    });
+    tb.appendChild(tr);
+  }
+}
+
+async function loadSeries() {
+  const r = await fetch(`api/series?range=${range}`);
+  data = await r.json();
+  $("csv").href = `api/export.csv?range=${range}`;
+  render();
+}
+
+async function loadLatest() {
+  try {
+    const d = await (await fetch("api/latest")).json();
+    const conn = $("conn");
+    const age = d.co2 ? Date.now() / 1000 - d.co2.ts : Infinity;
+    conn.className = "conn " + (d.connected ? "on" : "off");
+    conn.lastChild.textContent = d.connected
+      ? (age < 120 ? "Sensor connected" : "Connected, waiting for a reading")
+      : "Sensor offline – showing stored history";
+    if (d.co2) {
+      $("nowCo2").replaceChildren(document.createTextNode(Math.round(d.co2.value)), Object.assign(document.createElement("small"), { textContent: "ppm" }));
+      const st = $("nowStatus"); st.replaceChildren(statusNode(d.co2.value), document.createTextNode(` · ${Math.round(age)} s ago`));
+    }
+    if (d.temperature) $("nowTemp").replaceChildren(document.createTextNode(d.temperature.value), Object.assign(document.createElement("small"), { textContent: "°C" }));
+    if (d.since) {
+      $("since").textContent = new Date(d.since * 1000).toLocaleDateString([], { day: "numeric", month: "short", year: "numeric" });
+      $("sinceSub").textContent = `${Math.max(1, Math.round((Date.now() / 1000 - d.since) / 86400))} days of history`;
+    }
+  } catch { $("conn").className = "conn off"; $("conn").lastChild.textContent = "Can't reach the Pi"; }
+}
+
+for (const b of document.querySelectorAll("#ranges button")) {
+  b.setAttribute("aria-pressed", b.dataset.r === range);
+  b.addEventListener("click", () => {
+    range = b.dataset.r; localStorage.setItem("co2range", range);
+    history.replaceState(null, "", "?r=" + range);
+    document.querySelectorAll("#ranges button").forEach((x) => x.setAttribute("aria-pressed", x === b));
+    loadSeries();
+  });
+}
+new ResizeObserver(() => render()).observe($("co2Chart"));
+matchMedia("(prefers-color-scheme: dark)").addEventListener("change", render);
+loadLatest(); loadSeries();
+setInterval(() => { loadLatest(); loadSeries(); }, 30000);
+</script>
+</body>
+</html>

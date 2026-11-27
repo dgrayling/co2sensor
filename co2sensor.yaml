@@ -7,16 +7,67 @@
 #   RX  -> GPIO17 (TX2)
 #
 # Flash over USB:  ./.venv/bin/esphome run co2sensor.yaml
-# Flash over WiFi: ./.venv/bin/esphome run co2sensor.yaml --device 192.168.4.35
+# Flash over WiFi: ./.venv/bin/esphome run co2sensor.yaml --device 192.168.4.4
+#
+# Long-term history and graphs live on the Pi (see pi/README.md). The ESP32 keeps
+# the last 24 h of readings in RAM (history.h) and the Pi pulls them over the
+# encrypted native API (get_history action below), so it catches up after outages.
+
+# Air-quality bands (ppm), shared by the "Air Quality" text and the log colours.
+# The Pi dashboard uses the same numbers (BANDS in pi/static/index.html).
+substitutions:
+  good_max: "800"
+  ok_max: "1200"
+  poor_max: "2000"
 
 esphome:
   name: co2sensor
   friendly_name: CO2 Sensor
+  includes:
+    - history.h
 
 esp32:
   board: esp32dev
 
 logger:
+
+# Encrypted native API, used by the Pi's co2log service to receive readings.
+# Not Home Assistant: nothing else needs to connect.
+api:
+  encryption:
+    key: !secret api_encryption_key
+  # Default is to reboot after 15 min with no client; the sensor should keep
+  # running (and serving its web page) even while the Pi is down.
+  reboot_timeout: 0s
+  actions:
+    # Returns buffered readings with seq > after_seq, at most max_count of them:
+    #   {"boot": id, "up": uptime_s, "next": seq, "oldest": seq,
+    #    "r": [[seq, uptime_s, co2_ppm, temp_x10 or null], ...]}
+    # The Pi turns uptime into wall-clock time: ts = now - (up - uptime_s).
+    - action: get_history
+      supports_response: only
+      variables:
+        after_seq: int
+        max_count: int
+      then:
+        - api.respond:
+            data: |-
+              root["boot"] = co2hist::get_boot_id();
+              root["up"] = co2hist::uptime_s();
+              root["next"] = co2hist::total;
+              root["oldest"] = co2hist::oldest();
+              JsonArray r = root["r"].to<JsonArray>();
+              uint32_t start = after_seq < 0 ? 0 : (uint32_t) after_seq + 1;
+              if (start < co2hist::oldest()) start = co2hist::oldest();
+              uint32_t n = max_count < 1 ? 1 : (max_count > 200 ? 200 : max_count);
+              for (uint32_t s = start; s < co2hist::total && n > 0; s++, n--) {
+                const auto &e = co2hist::at(s);
+                JsonArray row = r.add<JsonArray>();
+                row.add(s);
+                row.add(e.uptime_s);
+                row.add(e.co2);
+                if (e.temp10 == co2hist::NO_TEMP) row.add(nullptr); else row.add(e.temp10);
+              }
 
 ota:
   - platform: esphome
@@ -25,6 +76,13 @@ ota:
 wifi:
   ssid: !secret wifi_ssid
   password: !secret wifi_password
+  # Fixed address so the Pi can always find it. Also reserve 192.168.4.4 for this
+  # board on the router, so DHCP never hands it to another device.
+  manual_ip:
+    static_ip: 192.168.4.4
+    gateway: 192.168.4.1
+    subnet: 255.255.252.0
+    dns1: 192.168.4.1
   # If home WiFi fails, the board starts its own hotspot "CO2 Sensor Fallback"
   ap:
     ssid: "CO2 Sensor Fallback"
@@ -39,8 +97,10 @@ web_server:
   # Adds the calibration timer game to the page and hides the plain
   # calibrate button, so calibration can't be triggered by a stray click.
   js_include: "calibrate_game.js"
-  # Browser asks for this login before showing the page or allowing any action
+  # Browser asks for this login before showing the page or allowing any action.
+  # Digest: the password is never sent over the network, only a hash of it.
   auth:
+    type: digest
     username: admin
     password: !secret web_password
 
@@ -57,8 +117,19 @@ sensor:
     co2:
       id: co2_ppm
       name: "CO2"
+      # Colour-coded line in the log (web page log panel and `esphome logs`):
+      # green = good, yellow = OK, red = poor/bad. Uses log levels for the colour.
+      on_value:
+        - lambda: |-
+            if (x < ${good_max})      ESP_LOGI("co2", "%.0f ppm  Good", x);
+            else if (x < ${ok_max})   ESP_LOGW("co2", "%.0f ppm  OK - consider ventilating", x);
+            else if (x < ${poor_max}) ESP_LOGE("co2", "%.0f ppm  Poor - open a window", x);
+            else                      ESP_LOGE("co2", "%.0f ppm  BAD - ventilate now", x);
     temperature:
       name: "Sensor Temperature"
+      # The component publishes CO2 then temperature, so both are fresh here.
+      on_value:
+        - lambda: co2hist::push(id(co2_ppm).state, x);
     update_interval: 30s
     # Auto-recalibrates against the lowest reading seen over ~24h, assuming it's
     # outdoor-fresh air (~400 ppm). Set to false if the room never gets aired out
@@ -72,9 +143,9 @@ text_sensor:
     lambda: |-
       if (isnan(id(co2_ppm).state)) return {"Warming up"};
       float p = id(co2_ppm).state;
-      if (p < 800) return {"Good"};
-      if (p < 1200) return {"OK - consider ventilating"};
-      if (p < 2000) return {"Poor - open a window"};
+      if (p < ${good_max}) return {"Good"};
+      if (p < ${ok_max}) return {"OK - consider ventilating"};
+      if (p < ${poor_max}) return {"Poor - open a window"};
       return {"Bad - ventilate now"};
 
 button:
