@@ -51,6 +51,8 @@ RANGES = {
 
 POLL_SECONDS = 60     # fallback pull interval while connected
 BATCH = 100           # readings per get_history call (sensor caps at 200)
+SETUP_TIMEOUT = 120   # seconds allowed for the post-handshake setup
+MAX_FAILED_FETCHES = 3  # consecutive failures before forcing a fresh connection
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS readings (
@@ -121,8 +123,10 @@ class Collector:
         self.action = None
         self.temp_key: int | None = None
         self.connected = False
+        self.failed_fetches = 0
         self.lock = asyncio.Lock()
         self.tasks: set[asyncio.Task] = set()
+        self.bg: set[asyncio.Task] = set()
         self.reconnect = ReconnectLogic(
             client=self.client,
             on_connect=self._on_connect,
@@ -147,6 +151,24 @@ class Collector:
         t.add_done_callback(self.tasks.discard)
 
     async def _on_connect(self):
+        # If setup fails or stalls (a slow WiFi link can do this), ReconnectLogic
+        # still counts the connection as up and never retries, so co2log would sit
+        # idle forever. Drop the connection instead; ReconnectLogic then redials.
+        try:
+            await asyncio.wait_for(self._setup(), SETUP_TIMEOUT)
+        except Exception as e:  # noqa: BLE001
+            log.warning("setup after connect failed (%s); reconnecting", _describe(e))
+            self._force_reconnect()
+
+    def _force_reconnect(self):
+        self.connected = False
+        # Run outside the current callback: ReconnectLogic holds its lock during
+        # on_connect and takes it again to process the disconnect.
+        t = asyncio.get_running_loop().create_task(self.client.disconnect(force=True))
+        self.bg.add(t)      # keep a reference; not in self.tasks, which disconnect cancels
+        t.add_done_callback(self.bg.discard)
+
+    async def _setup(self):
         _, entities, services = await self.client.device_info_and_list_entities()
         self.action = next((s for s in services if s.name == "get_history"), None)
         if self.action is None:
@@ -155,10 +177,12 @@ class Collector:
         self.temp_key = next((e.key for e in entities if isinstance(e, SensorInfo)
                               and e.object_id == "sensor_temperature"), None)
         self.connected = True
+        self.failed_fetches = 0
         log.info("connected to sensor")
-        await self.fetch()
         # The sensor buffers a reading when the temperature arrives; pull just after.
         self.client.subscribe_states(self._on_state)
+        # As tasks, so a disconnect cancels them and releases the fetch lock
+        self._spawn(self.fetch())
         self._spawn(self._poll_loop())
 
     async def _on_disconnect(self, expected: bool):
@@ -198,10 +222,15 @@ class Collector:
         async with self.lock:
             try:
                 await self._fetch()
+                self.failed_fetches = 0
             except asyncio.CancelledError:
                 raise
             except Exception as e:  # keep the service alive; next poll retries
-                log.warning("fetch failed: %s", e)
+                self.failed_fetches += 1
+                log.warning("fetch failed (%d in a row): %s", self.failed_fetches, _describe(e))
+                if self.failed_fetches >= MAX_FAILED_FETCHES and self.connected:
+                    log.warning("connection looks stuck; reconnecting")
+                    self._force_reconnect()
 
     async def _fetch(self):
         boot, next_seq = self.store.cursor_pos()
@@ -236,6 +265,11 @@ class Collector:
                 break
         if stored > 1:
             log.info("caught up %d buffered readings", stored)
+
+
+def _describe(e: BaseException) -> str:
+    """Exception text, falling back to its type (TimeoutError has no message)."""
+    return str(e) or type(e).__name__
 
 
 def make_app(store: Store, sensor: tuple[str, str] | None) -> web.Application:
