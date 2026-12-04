@@ -14,7 +14,23 @@ KEY=$(sed -nE 's/^api_encryption_key:[[:space:]]*"?([^"]+)"?[[:space:]]*$/\1/p' 
 STAGE=/tmp/co2log-deploy
 ssh "$PI_HOST" "rm -rf $STAGE && mkdir -p $STAGE/static"
 scp -q "$HERE/co2log.py" "$HERE/requirements.txt" "$HERE/deploy/co2log.service" "$HERE/deploy/co2log.caddy" "$PI_HOST:$STAGE/"
-scp -q "$HERE/static/index.html" "$PI_HOST:$STAGE/static/"
+# Deploy a copy of index.html that logs the commit being deployed to the browser console.
+PAGE=$(mktemp)
+trap 'rm -f "$PAGE"' EXIT
+python3 - "$HERE/static/index.html" "$PAGE" "$HERE" <<'PY'
+import json, subprocess, sys
+def git(*args):
+    try:
+        out = subprocess.run(["git", *args], cwd=sys.argv[3], capture_output=True, text=True, check=True).stdout.strip()
+    except (OSError, subprocess.CalledProcessError):
+        return "unknown"
+    return out or "unknown"
+line = json.dumps(f"build {git('rev-parse', '--short', 'HEAD')} — {git('log', '-1', '--pretty=%s')}").replace("<", "\\u003c")
+html = open(sys.argv[1]).read()
+assert html.count("</head>") == 1
+open(sys.argv[2], "w").write(html.replace("</head>", f"<script>console.log({line});</script>\n</head>"))
+PY
+scp -q "$PAGE" "$PI_HOST:$STAGE/static/index.html"
 
 # The key goes over stdin so it never appears in a command line or temp file
 printf 'CO2_HOST=%s\nCO2_KEY=%s\n' "$SENSOR" "$KEY" | ssh "$PI_HOST" "sudo install -d -m 750 -o root -g root /etc/co2log && sudo tee /etc/co2log/co2log.env >/dev/null"
